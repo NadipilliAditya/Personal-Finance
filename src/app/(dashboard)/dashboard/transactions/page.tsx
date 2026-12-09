@@ -99,9 +99,13 @@ export default function TransactionsPage() {
   const [newCatName, setNewCatName] = React.useState("");
   const [newCatColor, setNewCatColor] = React.useState("#0d9488");
 
-  // CSV Statement Import Modal
+  // CSV / PDF Statement Import Modal
   const [importOpen, setImportOpen] = React.useState(false);
   const [importAccountId, setImportAccountId] = React.useState("");
+  const [importFile, setImportFile] = React.useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = React.useState("");
+  const [pdfNeedsPassword, setPdfNeedsPassword] = React.useState(false);
+  const [pdfParsing, setPdfParsing] = React.useState(false);
   const [parsedRows, setParsedRows] = React.useState<ParsedStatementTx[]>([]);
   const [importSkipped, setImportSkipped] = React.useState(0);
   const [importing, setImporting] = React.useState(false);
@@ -312,16 +316,57 @@ export default function TransactionsPage() {
     link.remove();
   }
 
+  async function previewPdfFile(file: File, password?: string) {
+    setPdfParsing(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("mode", "preview");
+      if (password) formData.append("password", password);
+
+      const res = await fetch("/api/transactions/import-pdf", {
+        method: "POST",
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        const msg = json?.error?.message || "Failed to parse PDF";
+        if (/password/i.test(msg)) {
+          setPdfNeedsPassword(true);
+        }
+        toast.error(msg);
+        setParsedRows([]);
+        return;
+      }
+
+      setPdfNeedsPassword(false);
+      setParsedRows(json.data.transactions ?? []);
+      setImportSkipped(0);
+    } finally {
+      setPdfParsing(false);
+    }
+  }
+
   async function handleCsvFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportFile(file);
+    setParsedRows([]);
+    setPdfNeedsPassword(false);
+
+    if (!importAccountId && accounts[0]?.id) {
+      setImportAccountId(accounts[0].id);
+    }
+
+    if (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf") {
+      await previewPdfFile(file, pdfPassword);
+      return;
+    }
+
     const text = await file.text();
     const parsed = parseStatementCsv(text);
     setParsedRows(parsed.transactions);
     setImportSkipped(parsed.skippedRows);
-    if (!importAccountId && accounts[0]?.id) {
-      setImportAccountId(accounts[0].id);
-    }
     if (parsed.transactions.length === 0) {
       toast.error("No valid transactions detected in this CSV file");
     }
@@ -390,13 +435,16 @@ export default function TransactionsPage() {
               disabled={accounts.length === 0}
               onClick={() => {
                 setImportAccountId(accounts[0]?.id ?? "");
+                setImportFile(null);
+                setPdfPassword("");
+                setPdfNeedsPassword(false);
                 setParsedRows([]);
                 setImportSkipped(0);
                 setImportOpen(true);
               }}
             >
               <Upload className="h-4 w-4" />
-              Import Statement CSV
+              Import CSV / PDF
             </Button>
             <Button size="sm" onClick={openCreateModal} disabled={accounts.length === 0}>
               <Plus className="h-4 w-4" />
@@ -831,12 +879,12 @@ export default function TransactionsPage() {
         loading={submitting}
       />
 
-      {/* Bank Statement CSV Import Modal */}
+      {/* Bank Statement CSV / PDF Import Modal */}
       <Modal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import Bank Statement (CSV)"
-        description="Upload a CSV statement exported from HDFC, SBI, ICICI, Axis, Kotak, or any bank. UPI/NEFT merchants are extracted and auto-categorized."
+        title="Import Bank Statement (CSV / PDF)"
+        description="Upload a CSV or password-protected PDF statement from HDFC, SBI, ICICI, Axis, Kotak, or any bank. UPI/NEFT merchants are extracted and auto-categorized."
       >
         <form onSubmit={handleImportSubmit} className="space-y-4">
           <div className="space-y-1.5">
@@ -856,15 +904,42 @@ export default function TransactionsPage() {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="csvFile">Bank Statement CSV File</Label>
+            <Label htmlFor="csvFile">Bank Statement File (.csv or .pdf)</Label>
             <Input
               id="csvFile"
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,text/csv,.pdf,application/pdf"
               onChange={handleCsvFileChange}
               required
             />
           </div>
+
+          {(pdfNeedsPassword ||
+            importFile?.name.toLowerCase().endsWith(".pdf")) && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 p-3">
+              <Label htmlFor="pdfPassword">
+                PDF Statement Password {pdfNeedsPassword ? "(Required)" : "(If encrypted)"}
+              </Label>
+              <div className="flex gap-2">
+                <Input
+                  id="pdfPassword"
+                  type="password"
+                  value={pdfPassword}
+                  onChange={(e) => setPdfPassword(e.target.value)}
+                  placeholder="e.g. HDFC Customer ID or DOB"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!importFile || pdfParsing}
+                  onClick={() => importFile && void previewPdfFile(importFile, pdfPassword)}
+                >
+                  {pdfParsing ? "Unlocking..." : "Unlock PDF"}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {parsedRows.length > 0 && (
             <div className="space-y-2">
