@@ -1,0 +1,284 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum TransactionSource {
+  PLAID
+  ACCOUNT_AGGREGATOR
+  MANUAL
+  DEMO
+}
+
+enum AaConsentStatus {
+  PENDING
+  ACTIVE
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+enum SyncStatus {
+  IDLE
+  SYNCING
+  SUCCESS
+  ERROR
+  REAUTH_REQUIRED
+}
+
+enum RecurringFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum NotificationType {
+  INFO
+  WARNING
+  ALERT
+  SUCCESS
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  passwordHash  String?
+  emailVerified               DateTime?
+  image                       String?
+  encryptedGoogleAccessToken  String?
+  encryptedGoogleRefreshToken String?
+  googleTokenExpiresAt        DateTime?
+  createdAt                   DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  preferences           UserPreferences?
+  accounts              ConnectedAccount[]
+  transactions          Transaction[]
+  categories            Category[]
+  budgets               Budget[]
+  recurringTransactions RecurringTransaction[]
+  merchantRules         MerchantCategoryRule[]
+  notifications         Notification[]
+  aaConsents            AaConsent[]
+}
+
+model UserPreferences {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  currency  String   @default("USD")
+  theme     String   @default("system")
+  timezone  String   @default("UTC")
+  demoMode  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model FinancialInstitution {
+  id            String   @id @default(cuid())
+  institutionId String   @unique
+  name          String
+  logo          String?
+  createdAt     DateTime @default(now())
+
+  accounts ConnectedAccount[]
+}
+
+model ConnectedAccount {
+  id                   String     @id @default(cuid())
+  userId               String
+  institutionId        String?
+  plaidItemId          String?
+  encryptedAccessToken String?
+  plaidCursor          String?
+  aaConsentId          String?
+  aaFipId              String?
+  accountId            String?
+  name                 String
+  officialName         String?
+  mask                 String?
+  type                 String
+  subtype              String?
+  currency             String     @default("USD")
+  balance              Decimal    @db.Decimal(14, 2)
+  availableBalance     Decimal?   @db.Decimal(14, 2)
+  isActive             Boolean    @default(true)
+  isDemo               Boolean    @default(false)
+  lastSyncedAt         DateTime?
+  syncStatus           SyncStatus @default(IDLE)
+  syncError            String?
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  institution           FinancialInstitution?  @relation(fields: [institutionId], references: [id], onDelete: SetNull)
+  transactions          Transaction[]
+  budgets               Budget[]
+  recurringTransactions RecurringTransaction[]
+
+  @@unique([userId, accountId])
+  @@index([userId, isActive])
+  @@index([plaidItemId])
+  @@index([aaConsentId])
+}
+
+model Category {
+  id        String          @id @default(cuid())
+  userId    String?
+  name      String
+  icon      String          @default("tag")
+  color     String          @default("#64748b")
+  type      TransactionType @default(EXPENSE)
+  isDefault Boolean         @default(false)
+  createdAt DateTime        @default(now())
+
+  user                  User?                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions          Transaction[]
+  budgets               Budget[]
+  recurringTransactions RecurringTransaction[]
+  merchantRules         MerchantCategoryRule[]
+
+  @@unique([userId, name, type])
+  @@index([userId])
+}
+
+model Transaction {
+  id                 String            @id @default(cuid())
+  userId             String
+  accountId          String
+  plaidTransactionId String?
+  aaTransactionId    String?
+  merchant           String
+  description        String
+  amount             Decimal           @db.Decimal(14, 2)
+  currency           String            @default("USD")
+  date               DateTime
+  postedDate         DateTime?
+  categoryId         String?
+  subcategory        String?
+  type               TransactionType   @default(EXPENSE)
+  paymentMethod      String?
+  pending            Boolean           @default(false)
+  notes              String?
+  source             TransactionSource @default(MANUAL)
+  isRecurring        Boolean           @default(false)
+  isDemo             Boolean           @default(false)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account  ConnectedAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  category Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, plaidTransactionId])
+  @@unique([userId, aaTransactionId])
+  @@index([userId, date(sort: Desc)])
+  @@index([userId, categoryId])
+  @@index([userId, accountId])
+  @@index([userId, type, date])
+}
+
+model MerchantCategoryRule {
+  id                 String   @id @default(cuid())
+  userId             String
+  normalizedMerchant String
+  categoryId         String
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, normalizedMerchant])
+  @@index([userId])
+}
+
+model Budget {
+  id         String   @id @default(cuid())
+  userId     String
+  name       String
+  categoryId String
+  accountId  String?
+  amount     Decimal  @db.Decimal(14, 2)
+  month      Int
+  year       Int
+  isDemo     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category Category          @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  account  ConnectedAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, categoryId, month, year, accountId])
+  @@index([userId, year, month])
+}
+
+model RecurringTransaction {
+  id               String             @id @default(cuid())
+  userId           String
+  accountId        String?
+  categoryId       String?
+  merchant         String
+  amount           Decimal            @db.Decimal(14, 2)
+  frequency        RecurringFrequency @default(MONTHLY)
+  nextExpectedDate DateTime
+  lastPaidDate     DateTime?
+  isActive         Boolean            @default(true)
+  isManual         Boolean            @default(false)
+  isDemo           Boolean            @default(false)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account  ConnectedAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  category Category?         @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isActive, nextExpectedDate])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType @default(INFO)
+  read      Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt(sort: Desc)])
+}
+
+model AaConsent {
+  id            String          @id @default(cuid())
+  userId        String
+  consentId     String          @unique
+  aaHandle      String
+  status        AaConsentStatus @default(PENDING)
+  redirectUrl   String?
+  fipIds        String[]        @default([])
+  dataSessionId String?
+  lastSyncedAt  DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
+
